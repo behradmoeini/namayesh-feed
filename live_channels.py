@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -120,12 +121,30 @@ def stream_of(slug):
 
 
 def works(url):
-    """A stream works when its playlist answers and lists segments or variant playlists."""
+    """A stream works when its playlist answers and one of its video pieces can be had too. Some
+    hosts answer the playlist from anywhere but refuse every piece outside their country (451),
+    and one such playlist also crashed Android's own live player; those are left out."""
     try:
         body = get(url, timeout=15, referer=SITE + "/")
+        if not body.lstrip().startswith("#EXTM3U"):
+            return False
+        lines = [l.strip() for l in body.splitlines()]
+        if any(l.startswith("#EXT-X-STREAM-INF") for l in lines):  # a master playlist: its first variant
+            variant = next((l for l in lines if l and not l.startswith("#")), None)
+            if not variant:
+                return False
+            url = urllib.parse.urljoin(url, variant)
+            body = get(url, timeout=15, referer=SITE + "/")
+            lines = [l.strip() for l in body.splitlines()]
+        pieces = [l for l in lines if l and not l.startswith("#")]
+        if not pieces or not any(l.startswith("#EXTINF") for l in lines):
+            return False
+        req = urllib.request.Request(urllib.parse.urljoin(url, pieces[-1]),
+                                     headers={"User-Agent": UA, "Referer": SITE + "/", "Range": "bytes=0-2047"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status < 400 and len(r.read(2048)) > 0
     except Exception:
         return False
-    return body.lstrip().startswith("#EXTM3U") and ("#EXTINF" in body or "#EXT-X-STREAM-INF" in body)
 
 
 def main():
