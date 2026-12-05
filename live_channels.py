@@ -6,7 +6,7 @@ that the stream answers with a playlist. Writes live.json: the channels that wor
 name (Persian where known), logo, categories and stream addresses (the first, then backups). The app reads it, shows only those channels, and on
 play reads the channel's page again for the newest address (falling back to this one).
 
-  python3 live_channels.py            # writes live.json next to this file
+  python3 live_channels.py            # writes live.json into FEED_DIR (default: next to this file)
 
 Standard library only. Requests are sequential with a pause between them.
 """
@@ -24,7 +24,7 @@ SITE = "https://www.livefarsi.com"
 UA = "HengamTVFeed/1.0 (+live channel list for the TV app, by agreement with livefarsi.com)"
 PAUSE = 0.5
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "live.json")
+OUT = os.path.join(os.environ.get("FEED_DIR") or HERE, "live.json")  # FEED_DIR: see build_feed.py
 
 # Category slug -> (Persian name, order on the tab). Unknown categories are left out of the tab
 # but their channels still appear under "all".

@@ -1,7 +1,20 @@
 # namayesh-feed
 
-The catalogue for the «شبکه نمایش خانگی» Android TV app (`alphadl-tv/namayesh`), built from
-farsiland.com by agreement with its owner.
+Everything the Hengam TV apps (Android TV in `alphadl-tv/namayesh`, Roku in `alphadl-tv/roku`)
+read as files, built from farsiland.com by agreement with its owner. Since 2026-12-05 there is no
+Hengam server in between: the apps read these files from raw.githubusercontent.com and fetch
+synopses, episode lists, video links, posters and the video itself straight from the sites.
+
+| File | What it is |
+| --- | --- |
+| `catalog.json` | films and series (`build_feed.py`, `fa_names.json` for titles whose page has no Persian name) |
+| `live.json` | live channels playing now (`live_channels.py`) |
+| `second.json` | which titles the second site (livefarsi.com) also has, used when the first is down (`second_source.py`) |
+| `books.json`, `books/<id>.json`, `covers/` | Persian audiobooks and their chapters (`audiobooks.py`, `books_curated.json`) |
+| `ads.json` | how the Roku app shows ads (edited by hand; `enabled: false` = none) |
+| `migrate.json` | once: the ids and names apps saved while the server hid them, to the real ones |
+
+The workflow runs every hour at :17 and commits when something changed.
 
 The app used to read everything from the site on every TV: each list from the WordPress API,
 each title's own page for its Persian name, and a dozen searches per TV to match the featured and

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Build catalog.json for the «شبکه نمایش خانگی» TV app from farsiland.com.
+"""Build catalog.json for the Hengam TV apps (Android TV and Roku) from farsiland.com.
+
+Runs on the Hengam server (Oracle VM) every hour from the hengam-feed systemd timer and writes into
+FEED_DIR (default: next to this file); server.mjs reads catalog.json from there and rewrites it
+so no source address, post number or file name reaches the apps. Before 2026-12-02 this ran in
+GitHub Actions in the public namayesh-feed repo, which is now private and no longer runs.
 
 Every TV used to read the catalogue straight from the site: each list from the WordPress API,
 each title's own page for its Persian name, and the home slider and pardehtv.com for the featured
@@ -37,8 +42,13 @@ FULL_EVERY = 24 * 3600  # seconds between full re-reads, so deleted titles drop 
 PAUSE = 0.6  # seconds between requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(HERE, "state.json")
-OUT = os.path.join(HERE, "catalog.json")
+FEED_DIR = os.environ.get("FEED_DIR") or HERE
+STATE = os.path.join(FEED_DIR, "state.json")
+OUT = os.path.join(FEED_DIR, "catalog.json")
+# Persian names for titles whose page has none (checked by hand), by post id. Kept with the code.
+NAMES = os.path.join(HERE, "fa_names.json")
+# Titles still shown with a Latin name (no Persian on the page, none in fa_names.json yet).
+MISSING = os.path.join(FEED_DIR, "missing_fa.json")
 
 _last = [0.0]
 
@@ -125,15 +135,29 @@ def read_pages(kind, extra, max_pages):
 
 
 ORIGINAL = re.compile(r'Original title</b>\s*<span class="valor[^"]*">([^<]+)<')
+KEYWORDS = re.compile(r'<meta itemprop="keywords" content="([^"]+)"')
+SUBTITLE = re.compile(r'<div class="data">.*?<h3>([^<]+)</h3>', re.S)
 
 
 def fa_title(link):
+    """The Persian name on a title's page: the "Original title" field, else the first Persian part of
+    the keywords tag or of the line under the heading ("آمریکای زیبا / America So Beautiful")."""
     try:
-        m = ORIGINAL.search(get(link))
+        page = get(link)
     except urllib.error.HTTPError:
         return ""
+    m = ORIGINAL.search(page)
     fa = text(m.group(1)) if m else ""
-    return fa if PERSIAN.search(fa) else ""
+    if PERSIAN.search(fa):
+        return fa
+    for rx, sep in ((KEYWORDS, ","), (SUBTITLE, "/")):
+        m = rx.search(page)
+        if m:
+            for part in text(m.group(1)).split(sep):
+                part = part.strip()
+                if PERSIAN.search(part) and not re.search(r"[A-Za-z]", part):
+                    return part
+    return ""
 
 
 # ------------------------------------------------------------------ featured (home slider)
@@ -267,6 +291,8 @@ def main():
             prev = old.get(it["id"])
             if prev and "fa" in prev and prev.get("l") == it.get("l"):
                 it["fa"] = prev["fa"]
+                if prev.get("fa2"):
+                    it["fa2"] = 1
             merged[it["id"]] = it
         state[kind] = sorted(merged.values(), key=lambda x: x["d"], reverse=True)
         print(f"{kind}: {len(state[kind])} titles ({'full' if full else 'incremental'})")
@@ -285,8 +311,23 @@ def main():
                 if (args.fa_budget - budget) % 100 == 0:
                     print(f"  Persian names: {args.fa_budget - budget} read")
                     save(STATE, state)  # keep progress if the run is stopped
+    # Titles read before the extractor also looked at the keywords and subtitle: read them once more.
+    for kind in TYPES:
+        for it in state[kind]:
+            if budget <= 0:
+                break
+            if it.get("fa") == "" and not it.get("fa2") and it.get("l"):
+                it["fa"] = fa_title(it["l"])
+                it["fa2"] = 1
+                budget -= 1
+    save(STATE, state)
     missing = sum(1 for k in TYPES for it in state[k] if "fa" not in it)
     print(f"Persian names still to read: {missing}")
+
+    names = {}
+    if os.path.exists(NAMES):
+        with open(NAMES, encoding="utf-8") as f:
+            names = json.load(f)
 
     genres = []
     try:
@@ -310,11 +351,19 @@ def main():
 
     def slim(it):
         o = {"id": it["id"], "s": it["s"], "t": it["t"], "g": it["g"]}
-        if "fa" in it:  # "" = the site has none; absent = not read yet (the app then reads the page)
-            o["fa"] = it["fa"]
+        fa = it.get("fa") or names.get(str(it["id"])) or (it["t"] if PERSIAN.search(it["t"]) else "")
+        if fa:
+            o["fa"] = fa
+        elif "fa" in it:  # "" = the site has none; absent = not read yet (the app then reads the page)
+            o["fa"] = ""
         if it.get("p"):
             o["p"] = it["p"]
         return o
+
+    latin = [{"id": it["id"], "type": k, "t": it["t"], "s": it["s"]} for k in TYPES for it in state[k]
+             if it.get("fa") == "" and it.get("fa2") and not names.get(str(it["id"]))]
+    save(MISSING, latin)
+    print(f"titles with no Persian name: {len(latin)} (see {MISSING})")
 
     catalog = {
         "v": 1,
