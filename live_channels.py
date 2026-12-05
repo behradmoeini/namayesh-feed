@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Live TV channels for the Hengam TV app, from livefarsi.com (by agreement with its owner).
+"""Live TV channels for the Hengam TV app, from livefarsi.com (by agreement with its owner), with
+other servers for the same channels (and a few more channels) from the open iptv-org lists.
 
 Reads the channel list and the categories, then each channel's page for its HLS stream, and checks
 that the stream answers with a playlist. Writes live.json: the channels that work right now, with
@@ -70,6 +71,22 @@ NAME_FA = {
     "kayhan afghan": "کیهان افغان", "ganje hozoor": "گنج حضور", "kalemeh tv": "کلمه",
     "payvand tv": "پیوند", "omid e iran tv": "امید ایران", "radio farda": "رادیو فردا",
     "irane farda tv": "ایران فردا", "solh tv": "صلح", "arab varzeshi hd": "ورزشی عربی",
+    # names in the iptv-org lists
+    "persiana series": "پرشیانا سریال", "persiana docs": "پرشیانا مستند", "persiana fight": "پرشیانا فایت",
+    "persiana folk": "پرشیانا فولک", "persiana korea": "پرشیانا کره", "persiana medical": "پرشیانا پزشکی",
+    "persiana travel": "پرشیانا سفر", "persiana turkiye": "پرشیانا ترکیه", "persiana vibe": "پرشیانا وایب",
+    "kayhan tv": "کیهان", "rta": "آر‌تی‌اِی افغانستان", "rta education": "آر‌تی‌اِی آموزشی", "tamadon tv": "تمدن",
+    "amu tv": "آمو", "afra film": "افرا فیلم", "cafe film": "کافه فیلم", "maah tv": "ماه", "arvan tv": "آروان",
+    "ava family": "آوا فمیلی", "didgah tv": "دیدگاه", "classic tv": "کلاسیک", "grand cinema": "گرند سینما",
+    "meta film tv": "متا فیلم", "pbc tapesh tv": "تپش", "asil tv": "اصیل", "dunya naw tv": "دنیای نو",
+    "4 music": "فور موزیک", "rjtv": "رادیو جوان", "gold star": "گلد استار", "high vision tv": "های ویژن",
+    "4kurd": "فور کرد", "247 box tv": "باکس ۲۴/۷", "arax tv": "آراکس", "arko tv": "آرکو", "fx 2": "اف‌ایکس ۲",
+    "sl 1": "اس‌ال ۱", "sl 2": "اس‌ال ۲", "t2 tv": "تی ۲", "tv itn": "آی‌تی‌ان",
+    "iran international": "ایران اینترنشنال", "voa tv persian": "صدای آمریکا",
+    "tolo tv": "طلوع", "tolo news": "طلوع نیوز", "avang tv": "آونگ", "amg tv": "ای‌ام‌جی", "4u tv": "فور یو",
+    "israel pars tv": "اسرائیل پارس", "lemar tv": "لمر", "atn europe tv": "ای‌تی‌ان اروپا", "mihan tv": "میهن",
+    "tin tv": "تین", "mtc tv": "ام‌تی‌سی", "shabakeh 7": "شبکه ۷",
+    "iran national revolution tv": "انقلاب ملی ایران", "national iranian congress tv": "کنگره ملی ایرانیان",
 }
 
 
@@ -120,12 +137,22 @@ def stream_of(slug):
     return html.unescape(m.group(1) or m.group(2))
 
 
-def works(url):
+def get_free(url, timeout=15, referer=None):
+    """get() without the pause: for the stream hosts of the iptv-org lists, checked in parallel."""
+    headers = {"User-Agent": UA, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+        return r.read(200_000).decode("utf-8", "replace")
+
+
+def works(url, fetch=None):
     """A stream works when its playlist answers and one of its video pieces can be had too. Some
     hosts answer the playlist from anywhere but refuse every piece outside their country (451),
     and one such playlist also crashed Android's own live player; those are left out."""
+    fetch = fetch or get
     try:
-        body = get(url, timeout=15, referer=SITE + "/")
+        body = fetch(url, timeout=15, referer=SITE + "/")
         if not body.lstrip().startswith("#EXTM3U"):
             return False
         lines = [l.strip() for l in body.splitlines()]
@@ -134,7 +161,7 @@ def works(url):
             if not variant:
                 return False
             url = urllib.parse.urljoin(url, variant)
-            body = get(url, timeout=15, referer=SITE + "/")
+            body = fetch(url, timeout=15, referer=SITE + "/")
             lines = [l.strip() for l in body.splitlines()]
         pieces = [l for l in lines if l and not l.startswith("#")]
         if not pieces or not any(l.startswith("#EXTINF") for l in lines):
@@ -145,6 +172,73 @@ def works(url):
             return r.status < 400 and len(r.read(2048)) > 0
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------- other servers (iptv-org)
+
+# The open, community-kept iptv-org lists: Persian-language channels, Iran's and Afghanistan's.
+IPTV_LISTS = [("https://iptv-org.github.io/iptv/languages/fas.m3u", None),
+              ("https://iptv-org.github.io/iptv/countries/ir.m3u", None),
+              ("https://iptv-org.github.io/iptv/countries/af.m3u", "afghanistan")]
+IPTV_GROUPS = {"news": "persian-news", "movies": "persian-movie-channel", "series": "persian-movie-channel",
+               "entertainment": "persian-movie-channel", "classic": "persian-movie-channel",
+               "music": "persian-music-channel", "sports": "varzeshi"}
+IPTV_SKIP_GROUPS = ("religious",)
+ATTR = re.compile(r'([\w-]+)="([^"]*)"')
+# Religious channels the iptv-org lists file under other groups (the owner's rule, as above).
+IPTV_SKIP_WORDS = ("nejat", "kanal jadid", "sat 7", "sat-7", "loveworld", "payam javan", "tbn", "imam",
+                   "velayat", "mahdi", "rasoul", "marjaeyat", "wilayah", "erfan", "nour tv", "aramesh",
+                   "omid e iran", "mohabat", "kalameh", "quran", "ahlulbayt", "ganj e hozour")
+
+
+def key_of(name):
+    """A channel name reduced for matching across lists: "Tolo TV (720p)", "tolo-tv" -> "tolo"."""
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", name.lower())
+    s = re.sub(r"\b(hd|fhd|sd|tv|new|live|asli|channel|network|persian|farsi)\b", " ", s)
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def iptv_streams():
+    """Streams from the iptv-org lists that play from here: [{name, key, logo, cats, url}]. Entries
+    that need their own Referer or User-Agent (#EXTVLCOPT) are skipped: the apps send one set."""
+    seen, out = set(), []
+    for url, country_cat in IPTV_LISTS:
+        try:
+            lines = get_free(url, timeout=30).splitlines()
+        except Exception as e:
+            print(f"iptv-org {url}: {e}", file=sys.stderr)
+            continue
+        info = None
+        for line in lines:
+            line = line.strip()
+            if line.startswith("#EXTINF"):
+                attrs = dict(ATTR.findall(line.split(",", 1)[0]))
+                info = (attrs.get("tvg-logo", ""), attrs.get("group-title", ""), line.rsplit(",", 1)[-1])
+                needs_options = False
+            elif line.startswith("#EXTVLCOPT"):
+                needs_options = True
+            elif line.startswith("http") and info:
+                logo, group, name = info[0], info[1].lower(), info[2].strip()
+                info = None
+                if needs_options or line in seen or any(g in group for g in IPTV_SKIP_GROUPS):
+                    continue
+                if any(w in name.lower() for w in EXCLUDE_WORDS + IPTV_SKIP_WORDS):
+                    continue
+                seen.add(line)
+                cats = [country_cat] if country_cat else ["persian"]
+                for g, cat in IPTV_GROUPS.items():
+                    if g in group and cat not in cats:
+                        cats.append(cat)
+                if name.lower().startswith("persiana"):
+                    cats.append("persiana-media-group")
+                out.append({"name": re.sub(r"\s*[\(\[].*$", "", name).strip(), "key": key_of(name),
+                            "logo": logo, "cats": cats, "url": line})
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(12) as pool:
+        ok = list(pool.map(lambda s: works(s["url"], get_free), out))
+    good = [s for s, k in zip(out, ok) if k]
+    print(f"iptv-org: {len(good)} of {len(out)} streams play")
+    return good
 
 
 def main():
@@ -178,10 +272,10 @@ def main():
             continue
         ok = bool(url) and works(url)
         print(f"  {'ok  ' if ok else 'DOWN'} {ch['name']}")
-        if ok:
-            ch["url"] = url
-            ch["cats"] = sorted(set(ch.get("cats", [])), key=lambda c: CATEGORIES[c][1])
-            live.append(ch)
+        # Kept either way: another list may have a server for it that works.
+        ch["url"] = url if ok else None
+        ch["cats"] = sorted(set(ch.get("cats", [])), key=lambda c: CATEGORIES[c][1])
+        live.append(ch)
 
     # One card per channel: copies with the same name become backup streams of the first.
     merged, by_name = [], {}
@@ -191,13 +285,52 @@ def main():
         name = display_name(c["name"])
         if name in by_name:
             first = by_name[name]
-            first["urls"].append(c["url"])
+            if c["url"]:
+                first["urls"].append(c["url"])
+            first["keys"].add(key_of(c["name"]))
+            first["keys"].add(key_of(c["slug"].replace("-", " ")))
             first["cats"] = sorted(set(first["cats"]) | set(c["cats"]), key=lambda k: CATEGORIES[k][1])
             continue
-        c = dict(c, name=name, urls=[c["url"]])
+        c = dict(c, name=name, urls=[c["url"]] if c["url"] else [],
+                 keys={key_of(c["name"]), key_of(c["slug"].replace("-", " "))})
         by_name[name] = c
         merged.append(c)
-    live = merged
+
+    # Other servers: each working iptv-org stream joins the channel of the same name as a backup
+    # (bringing back a channel whose own server is dead), or becomes a channel of its own.
+    try:
+        extra = iptv_streams()
+    except Exception as e:
+        print(f"iptv-org: {e}", file=sys.stderr)
+        extra = []
+    by_key = {}
+    for c in merged:
+        for k in c["keys"]:
+            if k:
+                by_key.setdefault(k, c)
+    revived = added = backups = 0
+    for s in extra:
+        c = by_key.get(s["key"])
+        if c is None:
+            name = display_name(s["name"])
+            c = by_name.get(name)
+        if c is not None:
+            if s["url"] not in c["urls"]:
+                if not c["urls"]:
+                    revived += 1
+                else:
+                    backups += 1
+                c["urls"].append(s["url"])
+            continue
+        name = display_name(s["name"])
+        c = {"slug": "x-" + (s["key"] or str(len(merged))), "name": name, "logo": s["logo"],
+             "cats": sorted(set(s["cats"]), key=lambda k: CATEGORIES[k][1]), "urls": [s["url"]], "keys": {s["key"]}}
+        by_key[s["key"]] = c
+        by_name[name] = c
+        merged.append(c)
+        added += 1
+    print(f"other servers: {revived} channels back, {backups} backups added, {added} new channels")
+    live = [c for c in merged if c["urls"]]
 
     if len(live) < 10:  # the site or its streams are having a bad hour: keep the last good list
         print(f"only {len(live)} channels work; keeping the previous live.json", file=sys.stderr)
@@ -213,7 +346,7 @@ def main():
     }
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"live.json: {len(live)} of {len(channels)} channels work")
+    print(f"live.json: {len(live)} channels work ({len(channels)} on the site)")
 
 
 if __name__ == "__main__":
