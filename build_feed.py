@@ -200,6 +200,40 @@ def featured(state):
     return out
 
 
+# ------------------------------------------------------------------ newest episodes
+
+EP_TAIL = re.compile(r"-(?:s(?:e)?\d+-)?e(?:p)?\d+.*$")
+
+
+def latest(state):
+    """The «تازه‌ترین قسمت‌ها» row: series ordered by their newest episode's publish date (the
+    site's own date), newest first, each with that episode's picture. The home slider used before
+    is picked by hand on the site and is not in date order (an Azar 12 episode was missing while
+    an Azar 11 one was in it)."""
+    shows = {it["s"]: it for it in state["tvshows"]}
+    by_len = sorted(shows, key=len, reverse=True)
+    out, seen = [], set()
+    for page in (1, 2):
+        url = (f"{API}episodes?per_page=100&page={page}&orderby=date&order=desc&_embed=wp:featuredmedia"
+               f"&_fields=id,slug,date,_links.wp:featuredmedia,_embedded")
+        for o in json.loads(get(url)):
+            slug = o.get("slug", "")
+            show = shows.get(EP_TAIL.sub("", slug))
+            if show is None:  # a series page name that is not the episode's prefix pattern
+                show = next((shows[k] for k in by_len if slug.startswith(k + "-")), None)
+            if show is None or show["id"] in seen:
+                continue
+            seen.add(show["id"])
+            row = {"id": show["id"], "type": "tvshows", "d": o.get("date", "")}
+            pic = poster(o)
+            if pic:
+                row["b"] = short(pic)
+            out.append(row)
+            if len(out) >= 20:
+                return out
+    return out
+
+
 # ------------------------------------------------------------------ most watched (pardehtv.com)
 
 TREND = re.compile(r'data-type="(\w+)">\s*<a class="card-link" href="[^"]*" aria-label="([^"]*)"')
@@ -338,7 +372,8 @@ def main():
         genres = state.get("genres", [])
     state["genres"] = genres
 
-    for name, fn in (("featured", featured), ("trending", trending)):
+    # "featured" is what the apps show as «تازه‌ترین قسمت‌ها»: now series by newest episode date.
+    for name, fn in (("featured", latest), ("trending", trending)):
         try:
             rows = fn(state)
             if rows or not state.get(name):
