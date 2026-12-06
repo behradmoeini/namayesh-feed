@@ -55,7 +55,8 @@ jobs:
           git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
             books.json books_state.json books covers
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
-          git -c user.name="catalogue bot" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "Catalogue $(date -u +%Y-%m-%dT%H:%MZ)"
+          # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
+          git config user.name "catalogue bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Catalogue $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull -q --rebase && git push -q
