@@ -213,7 +213,7 @@ def latest(state):
     shows = {it["s"]: it for it in state["tvshows"]}
     by_len = sorted(shows, key=len, reverse=True)
     out, seen = [], set()
-    for page in (1, 2):
+    for page in (1, 2, 3):
         url = (f"{API}episodes?per_page=100&page={page}&orderby=date&order=desc&_embed=wp:featuredmedia"
                f"&_fields=id,slug,date,_links.wp:featuredmedia,_embedded")
         for o in json.loads(get(url)):
@@ -224,12 +224,14 @@ def latest(state):
             if show is None or show["id"] in seen:
                 continue
             seen.add(show["id"])
-            row = {"id": show["id"], "type": "tvshows", "d": o.get("date", "")}
+            # e: the newest episode's page name, so an app can tell whether this TV has watched it
+            # and put the series it follows ("continue watching") first.
+            row = {"id": show["id"], "type": "tvshows", "d": o.get("date", ""), "e": slug}
             pic = poster(o)
             if pic:
                 row["b"] = short(pic)
             out.append(row)
-            if len(out) >= 20:
+            if len(out) >= 60:  # the apps show 20: the followed series first, then by date
                 return out
     return out
 
