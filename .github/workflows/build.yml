@@ -5,6 +5,7 @@ name: Build catalogue
 #   catalog.json   films and series (build_feed.py; the whole catalogue is re-read once a day)
 #   live.json      live channels that are playing now (live_channels.py)
 #   second.json    which titles the second site also has, for when the first is down (second_source.py)
+#   t/<id>.json    each title's synopsis, episodes with their post ids, second-site keys (details.py)
 #   books.json, books/<id>.json, covers/   Persian audiobooks (audiobooks.py; searches once a day,
 #                  re-reads each book's feed every 6 hours)
 # ads.json and migrate.json are edited by hand. Each step runs even when the one before failed (the
@@ -47,13 +48,16 @@ jobs:
       - name: Second site
         run: /usr/bin/python3 -u second_source.py || echo "::warning::second site match failed"
 
+      - name: Title details (synopses, episodes and their ids, second-site keys)
+        run: /usr/bin/python3 -u details.py || echo "::warning::title details failed"
+
       - name: Audiobooks
         run: /usr/bin/python3 -u audiobooks.py || echo "::warning::audiobooks failed"
 
       - name: Commit if changed
         run: |
           git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
-            books.json books_state.json books covers
+            books.json books_state.json books covers t details_state.json episode_ids.json
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
           # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
           git config user.name "catalogue bot"

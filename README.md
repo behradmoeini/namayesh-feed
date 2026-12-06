@@ -9,6 +9,7 @@ synopses, episode lists, video links, posters and the video itself straight from
 | --- | --- |
 | `catalog.json` | films and series (`build_feed.py`, `fa_names.json` for titles whose page has no Persian name) |
 | `live.json` | live channels playing now (`live_channels.py`) |
+| `t/<post id>.json` | one per film and series: synopsis, episodes (season, number, page name, post id, Persian name, date, still) and the second site's keys (`details.py`); the apps read these instead of the sites, which they ask only for the video link |
 | `second.json` | which titles the second site (livefarsi.com) also has, used when the first is down (`second_source.py`) |
 | `books.json`, `books/<id>.json`, `covers/` | Persian audiobooks and their chapters (`audiobooks.py`, `books_curated.json`) |
 | `ads.json` | how the Roku app shows ads (edited by hand; `enabled: false` = none) |
