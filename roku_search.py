@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 SITE = "https://farsiland.com"
 API = SITE + "/wp-json/wp/v2/"
@@ -37,7 +38,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FEED_DIR = os.environ.get("FEED_DIR") or HERE
 OUT = os.path.join(FEED_DIR, "roku_search.json")
 STATE = os.path.join(FEED_DIR, "search_state.json")
-DURATION_BUDGET_S = int(os.environ.get("DURATION_BUDGET_S", "1200"))  # time spent on lengths per run
+# Most time spent on lengths in one run: enough for the whole catalogue at once (about half an hour
+# with 6 at a time); after that each run only reads the few new films.
+DURATION_BUDGET_S = int(os.environ.get("DURATION_BUDGET_S") or "3600")
+LENGTH_WORKERS = 6  # films whose length is read at the same time
 RETRY_FAILED_AFTER_S = 7 * 86400
 
 # Roku Search countries with a rating authority in Roku's schema; nothing is rated, so "NR".
@@ -298,19 +302,24 @@ def fill_lengths(movie_ids, lengths):
     todo = [i for i in movie_ids
             if str(i) not in lengths
             or (lengths[str(i)].get("s") is None and now - lengths[str(i)].get("at", 0) > RETRY_FAILED_AFTER_S)]
-    started, done = time.time(), 0
-    for i in todo:
+    started = time.time()
+
+    def read_one(i):
         if time.time() - started > DURATION_BUDGET_S:
-            break
-        url, q = play_url(i)
-        sec = None
-        if url and ".mp4" in url.lower().split("?")[0]:
-            try:
-                sec = mp4_seconds(url)
-            except Exception:
-                sec = None
-        lengths[str(i)] = {"s": sec, "q": q, "at": now}
-        done += 1
+            return i, None  # out of time: left for the next run
+        try:
+            url, q = play_url(i)
+            sec = mp4_seconds(url) if url and ".mp4" in url.lower().split("?")[0] else None
+        except Exception:
+            url, q, sec = None, None, None
+        return i, {"s": sec, "q": q, "at": now}
+
+    done = 0
+    with ThreadPoolExecutor(LENGTH_WORKERS) as pool:
+        for i, entry in pool.map(read_one, todo):
+            if entry:
+                lengths[str(i)] = entry
+                done += 1
     left = len(todo) - done
     print("lengths: %d read this run, %d still to read" % (done, left))
 
