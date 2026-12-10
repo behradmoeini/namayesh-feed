@@ -175,13 +175,60 @@ def refresh_meta(kind, ids, meta, years):
                         + ",".join(str(x) for x in chunk))
         if rows is None:
             continue
+        images = pick_images(chunk)
         for r in rows:
             ys = [to_year(years.get(t)) for t in (r.get("dtyear") or [])]
             ys = [y for y in ys if y]
             meta[str(r["id"])] = {
                 "y": min(ys) if ys else None,
                 "en": english_synopsis((r.get("content") or {}).get("rendered")),
+                "img": images.get(r["id"], ""),
             }
+
+
+# Roku Search takes a main image of 2:3 or 16:9 (3:4 also), at most 1920x1080, and rejects the
+# rest. Many of the site's posters are 600x840 (5:7), so for each title the image comes from the
+# sizes WordPress keeps of its uploads: a poster of the right shape first, else a 16:9 cover.
+SHAPES = [(2 / 3, 0), (3 / 4, 1), (16 / 9, 2)]
+
+
+def shape(w, h):
+    """-> (not exact, shape rank) for an image Roku takes, else None. Exact: within 0.5%."""
+    if not w or not h or w > 1920 or h > 1080:
+        return None
+    for ratio, rank in SHAPES:
+        off = abs(w / h - ratio) / ratio
+        if off <= 0.015 and w >= (400 if rank == 2 else 180):
+            return (off > 0.005, rank)
+    return None
+
+
+def pick_images(post_ids):
+    """post id -> the best image url among the post's uploads (every size of each)."""
+    best = {}
+    page = 1
+    while True:
+        rows = get_json(API + "media?per_page=100&_fields=post,media_details,source_url&page=%d&parent=%s"
+                        % (page, ",".join(str(x) for x in post_ids)))
+        if not rows:
+            break
+        for m in rows:
+            details = m.get("media_details") or {}
+            sizes = dict(details.get("sizes") or {})
+            sizes["full"] = {"width": details.get("width"), "height": details.get("height"),
+                             "source_url": m.get("source_url")}
+            for s in sizes.values():
+                rank = shape(s.get("width"), s.get("height"))
+                url = s.get("source_url")
+                if rank is None or not url:
+                    continue
+                key = rank + (-(s.get("width") or 0),)  # exact shape, poster before cover, then the biggest
+                if m.get("post") not in best or key < best[m["post"]][0]:
+                    best[m["post"]] = (key, url)
+        if len(rows) < 100:
+            break
+        page += 1
+    return {p: u for p, (k, u) in best.items()}
 
 
 # ------------------------------------------------------------------ film length
@@ -276,7 +323,7 @@ def genres_of(item, names):
     return out or ["drama"]
 
 
-def asset(item, kind, meta, details, uploads, names, seconds):
+def asset(item, kind, meta, details, names, seconds):
     pid = str(item["id"])
     m = meta.get(pid) or {}
     fa_syn = clip((details.get("o") or ""), 500)
@@ -284,40 +331,40 @@ def asset(item, kind, meta, details, uploads, names, seconds):
     year = m.get("y") or (int(item["d"][:4]) if item.get("d") else None)
     title_en = (item.get("t") or "").strip()
     title_fa = (item.get("fa") or "").strip()
-    poster = item.get("p") or ""
-    if not poster.startswith("http"):
-        poster = uploads + poster if poster else ""
+    poster = m.get("img") or ""  # a poster or cover of a shape Roku takes (pick_images)
     if not title_en or not year or not poster or not (en_syn or fa_syn):
         return None
-    # Every language with a title also needs a description and an image (Roku's rule).
+    # Every language with a title also needs a description and an image (Roku's rule). A long
+    # description only when there is more than the short one: Roku rejects two with the same text.
     titles, shorts, longs, langs = [], [], [], []
+
+    def add(title, syn, lang):
+        titles.append({"value": clip(title, 200), "languages": [lang]})
+        short, long_ = clip(syn, 200), clip(syn, 500)
+        shorts.append({"value": short, "languages": [lang]})
+        if long_ != short:
+            longs.append({"value": long_, "languages": [lang]})
+        langs.append(lang)
+
     if title_en and en_syn:
-        titles.append({"value": clip(title_en, 200), "languages": ["en"]})
-        shorts.append({"value": clip(en_syn, 200), "languages": ["en"]})
-        longs.append({"value": clip(en_syn, 500), "languages": ["en"]})
-        langs.append("en")
+        add(title_en, en_syn, "en")
     if title_fa and fa_syn:
-        titles.append({"value": clip(title_fa, 200), "languages": ["fa"]})
-        shorts.append({"value": clip(fa_syn, 200), "languages": ["fa"]})
-        longs.append({"value": fa_syn, "languages": ["fa"]})
-        langs.append("fa")
+        add(title_fa, fa_syn, "fa")
     if not titles:  # an English title with only the Persian synopsis
-        titles.append({"value": clip(title_en, 200), "languages": ["fa"]})
-        shorts.append({"value": clip(fa_syn, 200), "languages": ["fa"]})
-        longs.append({"value": fa_syn, "languages": ["fa"]})
-        langs.append("fa")
+        add(title_en, fa_syn, "fa")
     a = {
         "id": pid,
         "type": "movie" if kind == "movies" else "series",
         "titles": titles,
         "shortDescriptions": shorts,
-        "longDescriptions": longs,
         "releaseYear": year,
         "genres": genres_of(item, names),
         "tags": ["persian", "iranian"],
         "advisoryRatings": RATINGS,
         "images": [{"type": "main", "url": poster, "languages": langs}],
     }
+    if longs:
+        a["longDescriptions"] = longs
     if kind == "movies":
         a["durationInSeconds"] = seconds
         a["content"] = {"playOptions": [{"license": "free", "quality": "hd", "playId": pid}]}
@@ -343,7 +390,7 @@ def main():
     years = year_names()
     for kind in ("movies", "tvshows"):
         ids = [it["id"] for it in catalog[kind]]
-        want = ids if full else [i for i in ids if str(i) not in meta]
+        want = ids if full else [i for i in ids if "img" not in meta.get(str(i), {})]
         if want:
             refresh_meta(kind, want, meta, years)
     if full:
@@ -352,7 +399,6 @@ def main():
     fill_lengths([m["id"] for m in catalog["movies"]], lengths)
 
     names = {g["id"]: g["n"] for g in catalog.get("genres") or []}
-    uploads = catalog.get("uploads") or SITE + "/wp-content/uploads/"
     assets, skipped = [], {"movies": 0, "tvshows": 0}
     for kind in ("movies", "tvshows"):
         for it in catalog[kind]:
@@ -364,7 +410,7 @@ def main():
                     skipped[kind] += 1
                     continue
             details = load(os.path.join(FEED_DIR, "t", "%s.json" % it["id"]), {})
-            a = asset(it, kind, meta, details, uploads, names, sec)
+            a = asset(it, kind, meta, details, names, sec)
             if a:
                 assets.append(a)
             else:
