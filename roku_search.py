@@ -183,13 +183,16 @@ def refresh_meta(kind, ids, meta, years):
                 "y": min(ys) if ys else None,
                 "en": english_synopsis((r.get("content") or {}).get("rendered")),
                 "img": images.get(r["id"], ""),
+                "iv": IMAGE_RULES,
             }
 
 
-# Roku Search takes a main image of 2:3 or 16:9 (3:4 also), at most 1920x1080, and rejects the
-# rest. Many of the site's posters are 600x840 (5:7), so for each title the image comes from the
-# sizes WordPress keeps of its uploads: a poster of the right shape first, else a 16:9 cover.
-SHAPES = [(2 / 3, 0), (3 / 4, 1), (16 / 9, 2)]
+# Roku Search takes a main image of 2:3 or 16:9, at most 1920x1080, and rejects the rest (its
+# validator also rejects 3:4, though the spec lists it). Many of the site's posters are 600x840 or
+# 600x800, so for each title the image comes from the sizes WordPress keeps of its uploads: a
+# 2:3 poster first, else a 16:9 cover.
+SHAPES = [(2 / 3, 0), (16 / 9, 1)]
+IMAGE_RULES = 2  # raise when the choice above changes: every title then picks its image again
 
 
 def shape(w, h):
@@ -198,7 +201,7 @@ def shape(w, h):
         return None
     for ratio, rank in SHAPES:
         off = abs(w / h - ratio) / ratio
-        if off <= 0.015 and w >= (400 if rank == 2 else 180):
+        if off <= 0.015 and w >= (400 if rank == 1 else 180):
             return (off > 0.005, rank)
     return None
 
@@ -390,7 +393,7 @@ def main():
     years = year_names()
     for kind in ("movies", "tvshows"):
         ids = [it["id"] for it in catalog[kind]]
-        want = ids if full else [i for i in ids if "img" not in meta.get(str(i), {})]
+        want = ids if full else [i for i in ids if meta.get(str(i), {}).get("iv") != IMAGE_RULES]
         if want:
             refresh_meta(kind, want, meta, years)
     if full:
