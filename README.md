@@ -13,6 +13,7 @@ synopses, episode lists, video links, posters and the video itself straight from
 | `second.json` | which titles the second site (livefarsi.com) also has, used when the first is down (`second_source.py`) |
 | `books.json`, `books/<id>.json`, `covers/` | Persian audiobooks and their chapters (`audiobooks.py`, `books_curated.json`) |
 | `ads.json` | how the Roku app shows ads (edited by hand; `enabled: false` = none) |
+| `roku_search.json` | films and series in Roku's search feed format, so they show up in Roku Search and open in the Roku app (`roku_search.py`; `search_state.json` keeps years, English synopses and film lengths) |
 | `migrate.json` | once: the ids and names apps saved while the server hid them, to the real ones |
 
 The workflow runs every hour at :17 and commits when something changed.

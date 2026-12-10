@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Roku Search feed for Hengam TV: FEED_DIR/roku_search.json, in Roku's search feed spec
+(https://developer.roku.com/docs/specs/search/search-feed.md). Roku reads it from this repository's
+raw URL, so films and series of the catalogue show up when someone searches (or asks by voice) on a
+Roku, with Hengam TV as a place to watch them. Choosing one opens the app through its deep link:
+contentId = the catalogue id (the site's post id), mediaType "movie" (plays) or "series" (opens the
+title), which roku/components/MainScene.brs already handles.
+
+What Roku needs that catalog.json lacks, kept in search_state.json between runs:
+- release year (the site's "dtyear" term; Persian-calendar years are turned into Western ones) and
+  the English half of the site's synopsis: 100 titles per API request, new titles each run, all of
+  them once a day;
+- a film's length: read from the header of its video file (two small range requests), a capped
+  number per run, so the first few runs fill it in. A film whose video cannot be had is left out.
+
+Run after build_feed.py and details.py (it reads catalog.json, state.json and t/<id>.json).
+Standard library only.
+"""
+import html
+import json
+import os
+import re
+import struct
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SITE = "https://farsiland.com"
+API = SITE + "/wp-json/wp/v2/"
+PLAY = "https://farsiplex.com/play-series"
+PLAY_REFERER = "https://farsiplex.com/"
+UA = "HengamTVFeed/1.0 (+catalogue for the TV app, by agreement with farsiland.com)"
+PAUSE = 0.4
+HERE = os.path.dirname(os.path.abspath(__file__))
+FEED_DIR = os.environ.get("FEED_DIR") or HERE
+OUT = os.path.join(FEED_DIR, "roku_search.json")
+STATE = os.path.join(FEED_DIR, "search_state.json")
+DURATION_BUDGET_S = int(os.environ.get("DURATION_BUDGET_S", "1200"))  # time spent on lengths per run
+RETRY_FAILED_AFTER_S = 7 * 86400
+
+# Roku Search countries with a rating authority in Roku's schema; nothing is rated, so "NR".
+COUNTRIES = ["us", "ca", "gb", "de", "au"]
+RATINGS = [{"source": s, "value": "NR"} for s in ("MPAA", "CHVRS", "BBFC", "FSK", "ACB")]
+
+# The site's genres -> Roku's list (anything else: drama).
+GENRES = {
+    "drama": "drama", "comedy": "comedy", "family": "entertainment", "crime": "crime",
+    "action": "action", "romance": "romance", "adventure": "adventure", "documentary": "documentary",
+    "war": "war", "thriller": "thriller", "mystery": "mystery", "history": "history",
+    "fantasy": "fantasy", "talk show": "talk", "talk": "talk", "social": "drama", "kids": "children",
+    "theater": "theater", "horror": "horror", "animation": "animated", "reality": "reality",
+    "music": "music", "sport": "sports", "tv show": "entertainment", "tv series": "drama",
+    "war & politics": "war", "tv movie": "drama", "sci-fi & fantasy": "science fiction",
+    "musical": "musical", "science fiction": "science fiction", "mini series": "miniseries",
+    "action & adventure": "action", "short film": "drama", "feature film": "drama",
+}
+
+_last = [0.0]
+
+
+def request(url, data=None, headers=None, timeout=30):
+    wait = PAUSE - (time.time() - _last[0])
+    if wait > 0:
+        time.sleep(wait)
+    h = {"User-Agent": UA, "Accept": "*/*"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers, r.read()
+    finally:
+        _last[0] = time.time()
+
+
+def get_json(url):
+    for attempt in range(3):
+        try:
+            return json.loads(request(url)[2].decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404):
+                return None
+        except Exception:
+            pass
+        time.sleep(3 * (attempt + 1))
+    return None
+
+
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_if_changed(path, obj, pretty=False):
+    body = json.dumps(obj, ensure_ascii=False, indent=1 if pretty else None,
+                      separators=None if pretty else (",", ":"))
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == body:
+                return False
+    except Exception:
+        pass
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(body)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+# ------------------------------------------------------------------ text
+
+PERSIAN = re.compile(r"[؀-ۿ]")
+
+
+def plain(s):
+    s = re.sub(r"<br\s*/?>|</p>", "\n", s or "", flags=re.I)
+    s = html.unescape(re.sub(r"<[^>]+>", "", s))
+    return " ".join(s.split())
+
+
+def english_synopsis(rendered):
+    """The site writes the synopsis twice, English then Persian, split by a rule: the English one."""
+    for part in re.split(r"<hr[^>]*>", rendered or "", flags=re.I):
+        t = plain(part)
+        if t and not PERSIAN.search(t):
+            return t
+    return ""
+
+
+def clip(s, n):
+    s = " ".join((s or "").split()).rstrip("…").strip()
+    if len(s) <= n:
+        return s
+    cut = s[: n - 1]
+    if " " in cut[n // 2:]:
+        cut = cut[: cut.rfind(" ")]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+# ------------------------------------------------------------------ year and English synopsis
+
+def year_names():
+    names, page = {}, 1
+    while True:
+        rows = get_json(API + "dtyear?per_page=100&_fields=id,name&page=%d" % page)
+        if not rows:
+            break
+        for r in rows:
+            names[r["id"]] = r["name"]
+        if len(rows) < 100:
+            break
+        page += 1
+    return names
+
+
+def to_year(name):
+    m = re.search(r"\d{4}", str(name or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")))
+    if not m:
+        return None
+    y = int(m.group())
+    if 1300 <= y <= 1500:  # Persian calendar: the year it mostly overlaps
+        y += 621
+    return y if 1900 <= y <= time.gmtime().tm_year + 1 else None
+
+
+def refresh_meta(kind, ids, meta, years):
+    """Year and English synopsis for these ids, 100 per request."""
+    ids = list(ids)
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        rows = get_json(API + kind + "?per_page=100&_fields=id,dtyear,content&include="
+                        + ",".join(str(x) for x in chunk))
+        if rows is None:
+            continue
+        for r in rows:
+            ys = [to_year(years.get(t)) for t in (r.get("dtyear") or [])]
+            ys = [y for y in ys if y]
+            meta[str(r["id"])] = {
+                "y": min(ys) if ys else None,
+                "en": english_synopsis((r.get("content") or {}).get("rendered")),
+            }
+
+
+# ------------------------------------------------------------------ film length
+
+def play_url(post_id):
+    for q in ("720", "480", "1080"):
+        try:
+            body = request(PLAY, data=("q=%s&postid=%s" % (q, post_id)).encode(),
+                           headers={"Referer": PLAY_REFERER,
+                                    "Content-Type": "application/x-www-form-urlencoded"},
+                           timeout=20)[2].decode("utf-8", "replace")
+        except Exception:
+            continue
+        m = re.search(r'src:\s*\[\s*"([^"]*)"', body)
+        if m and m.group(1):
+            return m.group(1).replace("\\/", "/"), q
+    return None, None
+
+
+def read_range(url, start, length):
+    status, headers, body = request(url, headers={"Range": "bytes=%d-%d" % (start, start + length - 1),
+                                                  "Referer": PLAY_REFERER}, timeout=30)
+    total = None
+    cr = headers.get("Content-Range") or ""
+    if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
+        total = int(cr.rsplit("/", 1)[1])
+    return body, total
+
+
+def mp4_seconds(url):
+    """Length of an MP4 from its movie header: walk the top-level boxes with small reads."""
+    pos, total = 0, None
+    for _ in range(12):  # ftyp, free, mdat, moov... one small read per box
+        buf, t = read_range(url, pos, 4096)
+        total = total or t
+        if len(buf) < 8:
+            return None
+        size, kind = struct.unpack(">I4s", buf[:8])
+        hdr = 8
+        if size == 1:
+            size = struct.unpack(">Q", buf[8:16])[0]
+            hdr = 16
+        elif size == 0 and total:
+            size = total - pos
+        if kind == b"moov":
+            j = buf.find(b"mvhd")
+            if j < 0:
+                return None
+            if buf[j + 4] == 1:
+                scale, dur = struct.unpack(">IQ", buf[j + 24:j + 36])
+            else:
+                scale, dur = struct.unpack(">II", buf[j + 16:j + 24])
+            return round(dur / scale) if scale else None
+        if size < hdr:
+            return None
+        pos += size
+        if total and pos >= total:
+            return None
+    return None
+
+
+def fill_lengths(movie_ids, lengths):
+    now = int(time.time())
+    todo = [i for i in movie_ids
+            if str(i) not in lengths
+            or (lengths[str(i)].get("s") is None and now - lengths[str(i)].get("at", 0) > RETRY_FAILED_AFTER_S)]
+    started, done = time.time(), 0
+    for i in todo:
+        if time.time() - started > DURATION_BUDGET_S:
+            break
+        url, q = play_url(i)
+        sec = None
+        if url and ".mp4" in url.lower().split("?")[0]:
+            try:
+                sec = mp4_seconds(url)
+            except Exception:
+                sec = None
+        lengths[str(i)] = {"s": sec, "q": q, "at": now}
+        done += 1
+    left = len(todo) - done
+    print("lengths: %d read this run, %d still to read" % (done, left))
+
+
+# ------------------------------------------------------------------ feed
+
+def genres_of(item, names):
+    out = []
+    for g in item.get("g") or []:
+        r = GENRES.get((names.get(g) or "").lower())
+        if r and r not in out:
+            out.append(r)
+    return out or ["drama"]
+
+
+def asset(item, kind, meta, details, uploads, names, seconds):
+    pid = str(item["id"])
+    m = meta.get(pid) or {}
+    fa_syn = clip((details.get("o") or ""), 500)
+    en_syn = m.get("en") or ""
+    year = m.get("y") or (int(item["d"][:4]) if item.get("d") else None)
+    title_en = (item.get("t") or "").strip()
+    title_fa = (item.get("fa") or "").strip()
+    poster = item.get("p") or ""
+    if not poster.startswith("http"):
+        poster = uploads + poster if poster else ""
+    if not title_en or not year or not poster or not (en_syn or fa_syn):
+        return None
+    # Every language with a title also needs a description and an image (Roku's rule).
+    titles, shorts, longs, langs = [], [], [], []
+    if title_en and en_syn:
+        titles.append({"value": clip(title_en, 200), "languages": ["en"]})
+        shorts.append({"value": clip(en_syn, 200), "languages": ["en"]})
+        longs.append({"value": clip(en_syn, 500), "languages": ["en"]})
+        langs.append("en")
+    if title_fa and fa_syn:
+        titles.append({"value": clip(title_fa, 200), "languages": ["fa"]})
+        shorts.append({"value": clip(fa_syn, 200), "languages": ["fa"]})
+        longs.append({"value": fa_syn, "languages": ["fa"]})
+        langs.append("fa")
+    if not titles:  # an English title with only the Persian synopsis
+        titles.append({"value": clip(title_en, 200), "languages": ["fa"]})
+        shorts.append({"value": clip(fa_syn, 200), "languages": ["fa"]})
+        longs.append({"value": fa_syn, "languages": ["fa"]})
+        langs.append("fa")
+    a = {
+        "id": pid,
+        "type": "movie" if kind == "movies" else "series",
+        "titles": titles,
+        "shortDescriptions": shorts,
+        "longDescriptions": longs,
+        "releaseYear": year,
+        "genres": genres_of(item, names),
+        "tags": ["persian", "iranian"],
+        "advisoryRatings": RATINGS,
+        "images": [{"type": "main", "url": poster, "languages": langs}],
+    }
+    if kind == "movies":
+        a["durationInSeconds"] = seconds
+        a["content"] = {"playOptions": [{"license": "free", "quality": "hd", "playId": pid}]}
+    return a
+
+
+def main():
+    catalog = load(os.path.join(FEED_DIR, "catalog.json"), None)
+    if not catalog:
+        print("no catalog.json")
+        return 1
+    st = load(os.path.join(FEED_DIR, "state.json"), {})
+    dates = {}
+    for kind in ("movies", "tvshows"):
+        for it in st.get(kind) or []:
+            dates[it["id"]] = it.get("d")
+    state = load(STATE, {})
+    meta = state.setdefault("meta", {})
+    lengths = state.setdefault("lengths", {})
+    now = int(time.time())
+    full = now - state.get("meta_full_at", 0) > 86400
+
+    years = year_names()
+    for kind in ("movies", "tvshows"):
+        ids = [it["id"] for it in catalog[kind]]
+        want = ids if full else [i for i in ids if str(i) not in meta]
+        if want:
+            refresh_meta(kind, want, meta, years)
+    if full:
+        state["meta_full_at"] = now
+
+    fill_lengths([m["id"] for m in catalog["movies"]], lengths)
+
+    names = {g["id"]: g["n"] for g in catalog.get("genres") or []}
+    uploads = catalog.get("uploads") or SITE + "/wp-content/uploads/"
+    assets, skipped = [], {"movies": 0, "tvshows": 0}
+    for kind in ("movies", "tvshows"):
+        for it in catalog[kind]:
+            it = dict(it, d=dates.get(it["id"]))
+            sec = None
+            if kind == "movies":
+                sec = (lengths.get(str(it["id"])) or {}).get("s")
+                if not sec or sec < 60:
+                    skipped[kind] += 1
+                    continue
+            details = load(os.path.join(FEED_DIR, "t", "%s.json" % it["id"]), {})
+            a = asset(it, kind, meta, details, uploads, names, sec)
+            if a:
+                assets.append(a)
+            else:
+                skipped[kind] += 1
+
+    feed = {
+        "version": "1",
+        "defaultLanguage": "en",
+        "defaultAvailabilityCountries": COUNTRIES,
+        "assets": assets,
+    }
+    write_if_changed(STATE, state)
+    changed = write_if_changed(OUT, feed)
+    print("roku_search.json: %d assets (%d films and %d series left out)%s"
+          % (len(assets), skipped["movies"], skipped["tvshows"], "" if changed else ", unchanged"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

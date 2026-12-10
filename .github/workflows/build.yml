@@ -6,6 +6,7 @@ name: Build catalogue
 #   live.json      live channels that are playing now (live_channels.py)
 #   second.json    which titles the second site also has, for when the first is down (second_source.py)
 #   t/<id>.json    each title's synopsis, episodes with their post ids, second-site keys (details.py)
+#   roku_search.json  films and series in Roku's search feed format, for Roku Search (roku_search.py)
 #   books.json, books/<id>.json, covers/   Persian audiobooks (audiobooks.py; searches once a day,
 #                  re-reads each book's feed every 6 hours)
 # ads.json and migrate.json are edited by hand. Each step runs even when the one before failed (the
@@ -51,13 +52,17 @@ jobs:
       - name: Title details (synopses, episodes and their ids, second-site keys)
         run: /usr/bin/python3 -u details.py || echo "::warning::title details failed"
 
+      - name: Roku Search feed (films and series for Roku's search; film lengths filled in over the first runs)
+        run: /usr/bin/python3 -u roku_search.py || echo "::warning::Roku Search feed failed"
+
       - name: Audiobooks
         run: /usr/bin/python3 -u audiobooks.py || echo "::warning::audiobooks failed"
 
       - name: Commit if changed
         run: |
           git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
-            books.json books_state.json books covers t details_state.json episode_ids.json
+            books.json books_state.json books covers t details_state.json episode_ids.json \
+            roku_search.json search_state.json
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
           # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
           git config user.name "catalogue bot"
