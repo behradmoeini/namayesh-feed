@@ -35,7 +35,11 @@ jobs:
     env:
       FEED_DIR: ${{ github.workspace }}
     steps:
+      # The branch as it is now, not the commit the run was queued at: a run that waited behind
+      # another would otherwise rebuild from stale files and fail to rebase onto that run's commit.
       - uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Cover drawing (Pillow with right-to-left text, Vazirmatn)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil libraqm0 fonts-vazirmatn >/dev/null
