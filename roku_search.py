@@ -170,8 +170,10 @@ def to_year(name):
     return y if 1900 <= y <= time.gmtime().tm_year + 1 else None
 
 
-def refresh_meta(kind, ids, meta, years):
-    """Year and English synopsis for these ids, 100 per request."""
+def refresh_meta(kind, ids, meta, years, posters):
+    """Year, English synopsis and image for these ids, 100 per request. Many posters are attached
+    to another post than their title's, so a title with no upload of its own Roku takes gets the
+    best size of its poster, found by the poster's file name."""
     ids = list(ids)
     for i in range(0, len(ids), 100):
         chunk = ids[i:i + 100]
@@ -179,7 +181,13 @@ def refresh_meta(kind, ids, meta, years):
                         + ",".join(str(x) for x in chunk))
         if rows is None:
             continue
-        images = pick_images(chunk)
+        images = pick_images("parent=" + ",".join(str(x) for x in chunk), "post")
+        missing = {poster_slug(posters.get(x)): x for x in chunk if x not in images and posters.get(x)}
+        missing.pop("", None)
+        if missing:
+            by_slug = pick_images("slug=" + ",".join(urllib.parse.quote(k) for k in missing), "slug")
+            for slug, url in by_slug.items():
+                images[missing[slug]] = url
         for r in rows:
             ys = [to_year(years.get(t)) for t in (r.get("dtyear") or [])]
             ys = [y for y in ys if y]
@@ -196,7 +204,7 @@ def refresh_meta(kind, ids, meta, years):
 # 600x800, so for each title the image comes from the sizes WordPress keeps of its uploads: a
 # 2:3 poster first, else a 16:9 cover.
 SHAPES = [(2 / 3, 0), (16 / 9, 1)]
-IMAGE_RULES = 2  # raise when the choice above changes: every title then picks its image again
+IMAGE_RULES = 3  # raise when the choice above changes: every title then picks its image again
 
 
 def shape(w, h):
@@ -210,32 +218,46 @@ def shape(w, h):
     return None
 
 
-def pick_images(post_ids):
-    """post id -> the best image url among the post's uploads (every size of each)."""
+def best_size(m):
+    """(rank, url) of the best size of one upload that Roku takes, else None."""
+    details = m.get("media_details") or {}
+    sizes = dict(details.get("sizes") or {})
+    sizes["full"] = {"width": details.get("width"), "height": details.get("height"),
+                     "source_url": m.get("source_url")}
+    best = None
+    for s in sizes.values():
+        rank = shape(s.get("width"), s.get("height"))
+        url = s.get("source_url")
+        if rank is None or not url:
+            continue
+        key = rank + (-(s.get("width") or 0),)  # exact shape, poster before cover, then the biggest
+        if best is None or key < best[0]:
+            best = (key, url)
+    return best
+
+
+def pick_images(query, field):
+    """media[field] -> the best image url among the uploads this query finds (every size of each)."""
     best = {}
     page = 1
     while True:
-        rows = get_json(API + "media?per_page=100&_fields=post,media_details,source_url&page=%d&parent=%s"
-                        % (page, ",".join(str(x) for x in post_ids)))
+        rows = get_json(API + "media?per_page=100&_fields=post,slug,media_details,source_url&page=%d&%s"
+                        % (page, query))
         if not rows:
             break
         for m in rows:
-            details = m.get("media_details") or {}
-            sizes = dict(details.get("sizes") or {})
-            sizes["full"] = {"width": details.get("width"), "height": details.get("height"),
-                             "source_url": m.get("source_url")}
-            for s in sizes.values():
-                rank = shape(s.get("width"), s.get("height"))
-                url = s.get("source_url")
-                if rank is None or not url:
-                    continue
-                key = rank + (-(s.get("width") or 0),)  # exact shape, poster before cover, then the biggest
-                if m.get("post") not in best or key < best[m["post"]][0]:
-                    best[m["post"]] = (key, url)
+            b = best_size(m)
+            if b and (m.get(field) not in best or b[0] < best[m[field]][0]):
+                best[m[field]] = b
         if len(rows) < 100:
             break
         page += 1
-    return {p: u for p, (k, u) in best.items()}
+    return {k: u for k, (r, u) in best.items()}
+
+
+def poster_slug(path):
+    """'2026/10/balit.jpg' -> 'balit', the upload's slug."""
+    return (path or "").rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
 
 
 # ------------------------------------------------------------------ film length
@@ -404,7 +426,7 @@ def main():
         ids = [it["id"] for it in catalog[kind]]
         want = ids if full else [i for i in ids if meta.get(str(i), {}).get("iv") != IMAGE_RULES]
         if want:
-            refresh_meta(kind, want, meta, years)
+            refresh_meta(kind, want, meta, years, {it["id"]: it.get("p") for it in catalog[kind]})
     if full:
         state["meta_full_at"] = now
 
