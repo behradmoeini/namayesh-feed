@@ -204,7 +204,7 @@ def refresh_meta(kind, ids, meta, years, posters):
 # 600x800, so for each title the image comes from the sizes WordPress keeps of its uploads: a
 # 2:3 poster first, else a 16:9 cover.
 SHAPES = [(2 / 3, 0), (16 / 9, 1)]
-IMAGE_RULES = 3  # raise when the choice above changes: every title then picks its image again
+IMAGE_RULES = 4  # raise when the choice above changes: every title then picks its image again
 
 
 def shape(w, h):
@@ -228,7 +228,8 @@ def best_size(m):
     for s in sizes.values():
         rank = shape(s.get("width"), s.get("height"))
         url = s.get("source_url")
-        if rank is None or not url:
+        # Roku Search takes JPG and PNG only: a .webp image gets the title rejected.
+        if rank is None or not url or url.lower().endswith(".webp"):
             continue
         key = rank + (-(s.get("width") or 0),)  # exact shape, poster before cover, then the biggest
         if best is None or key < best[0]:
