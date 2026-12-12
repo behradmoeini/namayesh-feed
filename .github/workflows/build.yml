@@ -23,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  actions: write  # for the follow-up run below
 
 concurrency:
   group: build-catalogue
@@ -57,6 +58,7 @@ jobs:
         run: /usr/bin/python3 -u details.py || echo "::warning::title details failed"
 
       - name: Roku Search feed (films and series for Roku's search; film lengths filled in over the first runs)
+        id: roku
         run: /usr/bin/python3 -u roku_search.py || echo "::warning::Roku Search feed failed"
 
       - name: Audiobooks
@@ -73,3 +75,14 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -m "Catalogue $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull -q --rebase && git push -q
+
+      # While film and episode lengths are still being read (an hour's worth a run), start the next
+      # run now instead of waiting for the hourly schedule, which GitHub often skips. Stops by
+      # itself once none are left. The concurrency group above keeps it to one run at a time.
+      - name: Next run while lengths are left
+        if: always() && steps.roku.outputs.lengths_left != '' && steps.roku.outputs.lengths_left != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "${{ steps.roku.outputs.lengths_left }} lengths left: starting the next run"
+          gh workflow run build.yml --ref main -R "${{ github.repository }}"

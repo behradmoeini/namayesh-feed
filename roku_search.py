@@ -348,6 +348,11 @@ def fill_lengths(movie_ids, lengths):
                 done += 1
     left = len(todo) - done
     print("lengths: %d read this run, %d still to read" % (done, left))
+    # The workflow starts another run straight away while some are left (see build.yml).
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write("lengths_left=%d\n" % left)
 
 
 # ------------------------------------------------------------------ feed
