@@ -46,6 +46,13 @@ STATE = os.path.join(FEED_DIR, "search_state.json")
 DURATION_BUDGET_S = int(os.environ.get("DURATION_BUDGET_S") or "3600")
 LENGTH_WORKERS = 6  # films whose length is read at the same time
 RETRY_FAILED_AFTER_S = 7 * 86400
+# A title whose uploads have no size of a shape Roku takes gets a 2:3 copy of its poster made here
+# (rp/<id>.jpg, cropped at the sides or the top and bottom), served from this repository.
+POSTER_DIR = os.path.join(FEED_DIR, "rp")
+POSTER_URL = ("https://raw.githubusercontent.com/%s/main/rp/"
+              % (os.environ.get("GITHUB_REPOSITORY") or "behradmoeini/namayesh-feed"))
+POSTER_SIZE = (360, 540)
+UPLOADS = SITE + "/wp-content/uploads/"
 
 # Roku Search countries with a rating authority in Roku's schema; nothing is rated, so "NR".
 COUNTRIES = ["us", "ca", "gb", "de", "au"]
@@ -355,6 +362,53 @@ def fill_lengths(movie_ids, lengths):
             f.write("lengths_left=%d\n" % left)
 
 
+# ------------------------------------------------------------------ posters made here
+
+def make_posters(wanted, made):
+    """wanted: {id: poster path under uploads/}. Makes rp/<id>.jpg (2:3) for each, once per poster
+    (made: id -> the path it was made from), and removes the ones no longer wanted.
+    -> {id: url} of the posters there are."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("posters: no Pillow here, none made")
+        return {}
+    import io
+    os.makedirs(POSTER_DIR, exist_ok=True)
+    urls, new, failed = {}, 0, 0
+    for pid, path in wanted.items():
+        out = os.path.join(POSTER_DIR, "%s.jpg" % pid)
+        if made.get(pid) != path or not os.path.exists(out):
+            try:
+                im = Image.open(io.BytesIO(request(UPLOADS + urllib.parse.quote(path))[2]))
+                im = im.convert("RGB")
+                w, h = im.size
+                tw, th = POSTER_SIZE
+                if w * th > h * tw:  # too wide: cut both sides
+                    cw = h * tw // th
+                    im = im.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
+                else:  # too tall: cut a little off the top, more off the bottom (titles sit low)
+                    ch = w * th // tw
+                    top = (h - ch) // 3
+                    im = im.crop((0, top, w, top + ch))
+                im.resize(POSTER_SIZE, Image.LANCZOS).save(out, "JPEG", quality=80, optimize=True,
+                                                           progressive=True)
+                made[pid] = path
+                new += 1
+            except Exception:
+                failed += 1
+                made.pop(pid, None)
+                continue
+        urls[pid] = POSTER_URL + "%s.jpg" % pid
+    for name in os.listdir(POSTER_DIR):
+        pid = name.rsplit(".", 1)[0]
+        if name.endswith(".jpg") and pid not in wanted:
+            os.remove(os.path.join(POSTER_DIR, name))
+            made.pop(pid, None)
+    print("posters: %d made here (%d new, %d failed)" % (len(urls), new, failed))
+    return urls
+
+
 # ------------------------------------------------------------------ feed
 
 def genres_of(item, names):
@@ -374,7 +428,8 @@ def asset(item, kind, meta, details, names, seconds):
     year = m.get("y") or (int(item["d"][:4]) if item.get("d") else None)
     title_en = (item.get("t") or "").strip()
     title_fa = (item.get("fa") or "").strip()
-    poster = m.get("img") or ""  # a poster or cover of a shape Roku takes (pick_images)
+    # A poster or cover of a shape Roku takes (pick_images), else a 2:3 copy made here (make_posters).
+    poster = m.get("img") or item.get("rp") or ""
     if not title_en or not year or not poster or not (en_syn or fa_syn):
         return None
     # Every language with a title also needs a description and an image (Roku's rule). A long
@@ -494,13 +549,26 @@ def main():
     fill_lengths([m["id"] for m in catalog["movies"]]
                  + [e["id"] for eps in episodes.values() for e in eps], lengths)
 
+    # Titles with no image of their own of a shape Roku takes: a 2:3 copy of the poster. Films only
+    # once their length is known (the rest are left out anyway).
+    wanted = {}
+    for kind in ("movies", "tvshows"):
+        for it in catalog[kind]:
+            pid = str(it["id"])
+            if (meta.get(pid) or {}).get("img") or not it.get("p"):
+                continue
+            if kind == "movies" and ((lengths.get(pid) or {}).get("s") or 0) < 60:
+                continue
+            wanted[pid] = it["p"]
+    made_urls = make_posters(wanted, state.setdefault("posters", {}))
+
     names = {g["id"]: g["n"] for g in catalog.get("genres") or []}
     assets, skipped = [], {"movies": 0, "tvshows": 0}
     taken = {str(it["id"]) for kind in ("movies", "tvshows") for it in catalog[kind]}
     n_episodes = 0
     for kind in ("movies", "tvshows"):
         for it in catalog[kind]:
-            it = dict(it, d=dates.get(it["id"]))
+            it = dict(it, d=dates.get(it["id"]), rp=made_urls.get(str(it["id"])))
             sec = None
             if kind == "movies":
                 sec = (lengths.get(str(it["id"])) or {}).get("s")

@@ -7,6 +7,7 @@ name: Build catalogue
 #   second.json    which titles the second site also has, for when the first is down (second_source.py)
 #   t/<id>.json    each title's synopsis, episodes with their post ids, second-site keys (details.py)
 #   roku_search.json  films and series in Roku's search feed format, for Roku Search (roku_search.py)
+#   rp/<id>.jpg    2:3 posters made for Roku Search, for titles with no upload of a shape it takes
 #   books.json, books/<id>.json, covers/   Persian audiobooks (audiobooks.py; searches once a day,
 #                  re-reads each book's feed every 6 hours)
 # ads.json and migrate.json are edited by hand. Each step runs even when the one before failed (the
@@ -68,7 +69,7 @@ jobs:
         run: |
           git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
             books.json books_state.json books covers t details_state.json episode_ids.json \
-            roku_search.json search_state.json
+            roku_search.json search_state.json rp
           if git diff --cached --quiet; then echo "No change"; exit 0; fi
           # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
           git config user.name "catalogue bot"
