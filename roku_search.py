@@ -3,15 +3,18 @@
 (https://developer.roku.com/docs/specs/search/search-feed.md). Roku reads it from this repository's
 raw URL, so films and series of the catalogue show up when someone searches (or asks by voice) on a
 Roku, with Hengam TV as a place to watch them. Choosing one opens the app through its deep link:
-contentId = the catalogue id (the site's post id), mediaType "movie" (plays) or "series" (opens the
-title), which roku/components/MainScene.brs already handles.
+a film's contentId is its catalogue id (the site's post id), mediaType "movie" (plays). A series'
+watch options come from its episodes, so each episode is an asset too; its contentId is
+"<series id>_<episode id>", with mediaType "episode" (plays that episode) or "series" (opens the
+series on it). roku/components/MainScene.brs handles both.
 
 What Roku needs that catalog.json lacks, kept in search_state.json between runs:
 - release year (the site's "dtyear" term; Persian-calendar years are turned into Western ones) and
   the English half of the site's synopsis: 100 titles per API request, new titles each run, all of
   them once a day;
-- a film's length: read from the header of its video file (two small range requests), a capped
-  number per run, so the first few runs fill it in. A film whose video cannot be had is left out.
+- a film's or episode's length: read from the header of its video file (two small range requests),
+  a capped number per run (films first), so the first few runs fill it in. One whose video cannot
+  be had is left out, and so is a series with no episode left.
 
 Run after build_feed.py and details.py (it reads catalog.json, state.json and t/<id>.json).
 Standard library only.
@@ -406,6 +409,53 @@ def asset(item, kind, meta, details, names, seconds):
     return a
 
 
+def episode_play_id(series_id, ep_id):
+    """The deep link's contentId for an episode: "<series id>_<episode id>". The app opens the
+    series and starts that episode (roku/components/MainScene.brs, openLink)."""
+    return "%s_%s" % (series_id, ep_id)
+
+
+def episode_assets(series, eps, lengths, taken):
+    """Roku Search lists a series' watch options from its episodes: one "episode" asset per episode
+    whose length is known, with the series' descriptions and poster in the same languages."""
+    out = []
+    langs = [t["languages"][0] for t in series["titles"]]
+    shorts = {d["languages"][0]: d["value"] for d in series["shortDescriptions"]}
+    for e in eps:
+        eid = str(e.get("id") or "")
+        n = e.get("n")
+        if not eid or eid in taken or not isinstance(n, int):
+            continue
+        sec = (lengths.get(eid) or {}).get("s")
+        if not sec or sec < 60:
+            continue
+        titles, descs = [], []
+        for lang in langs:
+            name = ("قسمت %d" % n) if lang == "fa" else ("Episode %d" % n)
+            titles.append({"value": name, "languages": [lang]})
+            descs.append({"value": shorts[lang], "languages": [lang]})
+        info = {"seriesId": series["id"], "episodeNumber": n}
+        if isinstance(e.get("s"), int):
+            info["seasonNumber"] = e["s"]
+        out.append({
+            "id": eid,
+            "type": "episode",
+            "titles": titles,
+            "shortDescriptions": descs,
+            "releaseYear": series["releaseYear"],
+            "genres": series["genres"],
+            "tags": series["tags"],
+            "advisoryRatings": RATINGS,
+            "images": series["images"],
+            "episodeInfo": info,
+            "durationInSeconds": sec,
+            "content": {"playOptions": [{"license": "free", "quality": "hd",
+                                         "playId": episode_play_id(series["id"], eid)}]},
+        })
+        taken.add(eid)
+    return out
+
+
 def main():
     catalog = load(os.path.join(FEED_DIR, "catalog.json"), None)
     if not catalog:
@@ -431,10 +481,18 @@ def main():
     if full:
         state["meta_full_at"] = now
 
-    fill_lengths([m["id"] for m in catalog["movies"]], lengths)
+    # Each series' episodes (from its t/<id>.json): their lengths are read after the films'.
+    episodes = {}
+    for it in catalog["tvshows"]:
+        details = load(os.path.join(FEED_DIR, "t", "%s.json" % it["id"]), {})
+        episodes[it["id"]] = [e for e in details.get("eps") or [] if e.get("id")]
+    fill_lengths([m["id"] for m in catalog["movies"]]
+                 + [e["id"] for eps in episodes.values() for e in eps], lengths)
 
     names = {g["id"]: g["n"] for g in catalog.get("genres") or []}
     assets, skipped = [], {"movies": 0, "tvshows": 0}
+    taken = {str(it["id"]) for kind in ("movies", "tvshows") for it in catalog[kind]}
+    n_episodes = 0
     for kind in ("movies", "tvshows"):
         for it in catalog[kind]:
             it = dict(it, d=dates.get(it["id"]))
@@ -446,10 +504,19 @@ def main():
                     continue
             details = load(os.path.join(FEED_DIR, "t", "%s.json" % it["id"]), {})
             a = asset(it, kind, meta, details, names, sec)
-            if a:
-                assets.append(a)
-            else:
+            if not a:
                 skipped[kind] += 1
+                continue
+            if kind == "tvshows":
+                eps = episode_assets(a, episodes.get(it["id"]) or [], lengths, taken)
+                if not eps:  # a series with no playable episode has no watch option on Roku
+                    skipped[kind] += 1
+                    continue
+                assets.append(a)
+                assets.extend(eps)
+                n_episodes += len(eps)
+            else:
+                assets.append(a)
 
     feed = {
         "version": "1",
@@ -459,8 +526,9 @@ def main():
     }
     write_if_changed(STATE, state)
     changed = write_if_changed(OUT, feed)
-    print("roku_search.json: %d assets (%d films and %d series left out)%s"
-          % (len(assets), skipped["movies"], skipped["tvshows"], "" if changed else ", unchanged"))
+    print("roku_search.json: %d assets, %d of them episodes (%d films and %d series left out)%s"
+          % (len(assets), n_episodes, skipped["movies"], skipped["tvshows"],
+             "" if changed else ", unchanged"))
     return 0
 
 
