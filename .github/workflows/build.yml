@@ -1,0 +1,90 @@
+name: Build catalogue
+
+# Every hour: rebuilds the lists the Hengam TV apps read from this repository's raw files. The programs
+# that make them are in the private repo namayesh-feed-code (its README explains every file). Each step runs
+# even when the one before failed (the last good file stays). Commits only when something changed.
+# Never add a pull_request trigger here. This repository is public, so its Actions minutes are free.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      fa_budget:
+        description: Most title pages to read for Persian names (each takes 1-3 s)
+        default: '600'
+
+permissions:
+  contents: write
+  actions: write  # for the follow-up run below
+
+concurrency:
+  group: build-catalogue
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      FEED_DIR: ${{ github.workspace }}
+      LOG_KEY: ${{ secrets.LOG_KEY }}
+      CODE_REPO: behradmoeini/namayesh-feed-code
+    steps:
+      # The branch as it is now, not the commit the run was queued at: a run that waited behind
+      # another would otherwise rebuild from stale files and fail to rebase onto that run's commit.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Fetch the code
+        env: { CODE_KEY: "${{ secrets.CODE_KEY }}" }
+        run: bash .github/scripts/fetch-code.sh main
+
+      - name: Cover drawing (Pillow with right-to-left text, Vazirmatn)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil libraqm0 fonts-vazirmatn >/dev/null
+
+      - name: Catalogue
+        run: bash .github/scripts/quiet.sh build_feed /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || echo "::warning::catalogue build failed"
+
+      - name: Live TV channels
+        run: bash .github/scripts/quiet.sh live_channels /usr/bin/python3 -u code/live_channels.py || echo "::warning::live channel check failed"
+
+      - name: Second site
+        run: bash .github/scripts/quiet.sh second_source /usr/bin/python3 -u code/second_source.py || echo "::warning::second site match failed"
+
+      - name: Title details (synopses, episodes and their ids, second-site keys)
+        run: bash .github/scripts/quiet.sh details /usr/bin/python3 -u code/details.py || echo "::warning::title details failed"
+
+      - name: Roku Search feed (films and series for Roku's search; film lengths filled in over the first runs)
+        id: roku
+        run: bash .github/scripts/quiet.sh roku_search /usr/bin/python3 -u code/roku_search.py || echo "::warning::Roku Search feed failed"
+
+      - name: Audiobooks
+        run: bash .github/scripts/quiet.sh audiobooks /usr/bin/python3 -u code/audiobooks.py || echo "::warning::audiobooks failed"
+
+      - name: Commit if changed
+        run: |
+          git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
+            books.json books_state.json books covers t details_state.json episode_ids.json \
+            roku_search.json search_state.json rp
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
+          git config user.name "catalogue bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Catalogue $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull -q --rebase && git push -q
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: log-build, path: logs/, retention-days: 3, if-no-files-found: ignore }
+
+      # While film and episode lengths are still being read (an hour's worth a run), start the next
+      # run now instead of waiting for the hourly schedule, which GitHub often skips. Stops by
+      # itself once none are left. The concurrency group above keeps it to one run at a time.
+      - name: Next run while lengths are left
+        if: always() && steps.roku.outputs.lengths_left != '' && steps.roku.outputs.lengths_left != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "${{ steps.roku.outputs.lengths_left }} lengths left: starting the next run"
+          gh workflow run build.yml --ref main -R "${{ github.repository }}"
