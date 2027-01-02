@@ -3,6 +3,7 @@ name: Build catalogue
 # Every hour: rebuilds the lists the Hengam TV apps read from this repository's raw files. The programs
 # that make them are in the private repo namayesh-feed-code (its README explains every file). Each step runs
 # even when the one before failed (the last good file stays). Commits only when something changed.
+# GitHub skips most runs of an hourly schedule, so each build also starts the next one (job `next`).
 # Never add a pull_request trigger here. This repository is public, so its Actions minutes are free.
 on:
   schedule:
@@ -17,12 +18,11 @@ permissions:
   contents: write
   actions: write  # for the follow-up run below
 
-concurrency:
-  group: build-catalogue
-  cancel-in-progress: false
-
 jobs:
   build:
+    concurrency:
+      group: build-catalogue
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -44,7 +44,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil libraqm0 fonts-vazirmatn >/dev/null
 
       - name: Catalogue
-        run: bash .github/scripts/quiet.sh build_feed /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || echo "::warning::catalogue build failed"
+        id: catalogue
+        run: bash .github/scripts/quiet.sh build_feed /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || { echo "again=1" >> "$GITHUB_OUTPUT"; echo "::warning::catalogue build failed"; }
 
       - name: Live TV channels
         run: bash .github/scripts/quiet.sh live_channels /usr/bin/python3 -u code/live_channels.py || echo "::warning::live channel check failed"
@@ -61,6 +62,11 @@ jobs:
 
       - name: Audiobooks
         run: bash .github/scripts/quiet.sh audiobooks /usr/bin/python3 -u code/audiobooks.py || echo "::warning::audiobooks failed"
+
+      # The site refuses a build machine now and then, for a short while.
+      - name: Catalogue, second try
+        if: steps.catalogue.outputs.again == '1'
+        run: bash .github/scripts/quiet.sh build_feed_again /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || echo "::warning::catalogue build failed twice"
 
       - name: Commit if changed
         run: |
@@ -88,3 +94,24 @@ jobs:
         run: |
           echo "${{ steps.roku.outputs.lengths_left }} lengths left: starting the next run"
           gh workflow run build.yml --ref main -R "${{ github.repository }}"
+
+  # Starts the next build. The environment `hourly` has a wait timer (30 minutes), which GitHub keeps
+  # without a machine running. One chain is enough: nothing is started when another build began a short
+  # while ago or is still going, since that one starts the next itself.
+  next:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: hourly
+    steps:
+      - name: Start the next build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          others=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?per_page=20" --jq "
+            [.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | select(
+              .status == \"queued\" or .status == \"in_progress\" or .status == \"pending\"
+              or (now - (.created_at | fromdate)) < 1500)] | length")
+          if [ "$others" != "0" ]; then echo "Another build is going or began just now"; exit 0; fi
+          gh workflow run build.yml --ref main -R "$GITHUB_REPOSITORY"
