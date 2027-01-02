@@ -95,7 +95,7 @@ jobs:
           echo "${{ steps.roku.outputs.lengths_left }} lengths left: starting the next run"
           gh workflow run build.yml --ref main -R "${{ github.repository }}"
 
-  # Starts the next build. The environment `hourly` has a wait timer (30 minutes), which GitHub keeps
+  # Starts the next build. The environment `hourly` has a wait timer (15 minutes), which GitHub keeps
   # without a machine running. One chain is enough: nothing is started when another build began a short
   # while ago or is still going, since that one starts the next itself.
   next:
