@@ -47,14 +47,18 @@ jobs:
         id: catalogue
         run: bash .github/scripts/quiet.sh build_feed /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || { echo "again=1" >> "$GITHUB_OUTPUT"; echo "::warning::catalogue build failed"; }
 
-      - name: Live TV channels
-        run: bash .github/scripts/quiet.sh live_channels /usr/bin/python3 -u code/live_channels.py || echo "::warning::live channel check failed"
-
       - name: Second site
         run: bash .github/scripts/quiet.sh second_source /usr/bin/python3 -u code/second_source.py || echo "::warning::second site match failed"
 
       - name: Title details (synopses, episodes and their ids, second-site keys)
         run: bash .github/scripts/quiet.sh details /usr/bin/python3 -u code/details.py || echo "::warning::title details failed"
+
+      # Before the live channels, whose check can take over half an hour. A failure here is made good at the end.
+      - name: Publish films and series
+        run: bash .github/scripts/publish.sh || echo "::warning::could not publish yet"
+
+      - name: Live TV channels
+        run: bash .github/scripts/quiet.sh live_channels /usr/bin/python3 -u code/live_channels.py || echo "::warning::live channel check failed"
 
       - name: Roku Search feed (films and series for Roku's search; film lengths filled in over the first runs)
         id: roku
@@ -68,17 +72,8 @@ jobs:
         if: steps.catalogue.outputs.again == '1'
         run: bash .github/scripts/quiet.sh build_feed_again /usr/bin/python3 -u code/build_feed.py --fa-budget "${{ inputs.fa_budget || '600' }}" || echo "::warning::catalogue build failed twice"
 
-      - name: Commit if changed
-        run: |
-          git add -A catalog.json state.json live.json second.json second_titles.json missing_fa.json \
-            books.json books_state.json books covers t details_state.json episode_ids.json \
-            roku_search.json search_state.json rp
-          if git diff --cached --quiet; then echo "No change"; exit 0; fi
-          # The identity for the commit and for the rebase below (someone may have pushed meanwhile).
-          git config user.name "catalogue bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "Catalogue $(date -u +%Y-%m-%dT%H:%MZ)"
-          git pull -q --rebase && git push -q
+      - name: Publish the rest
+        run: bash .github/scripts/publish.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
